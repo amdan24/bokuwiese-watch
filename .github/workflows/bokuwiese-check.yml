@@ -1,0 +1,69 @@
+# bokuwiese.at Status-Wächter
+# - alle 30 Min: Seite prüfen, Status speichern, bei Wechsel (offline <-> online) sofort melden
+# - täglich 07:30 Wiener Zeit: Tagesbericht der letzten 24 Std.
+# Der Status liegt im Branch "status" (state/status.json) -> den liest das Handy-Widget.
+
+name: bokuwiese-check
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"   # Prüfung alle 30 Minuten
+    - cron: "30 5 * * *"     # Tagesbericht 07:30 Wien (Sommerzeit)
+    - cron: "30 6 * * *"     # Tagesbericht 07:30 Wien (Winterzeit) - das Skript wählt den passenden
+  workflow_dispatch:
+    inputs:
+      summary:
+        description: "Tagesbericht jetzt senden (zum Testen)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write             # zum Speichern des Status im Branch "status"
+
+concurrency:
+  group: bokuwiese-check      # nie zwei Läufe gleichzeitig
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      CHECK_URL: https://bokuwiese.at
+      STATE_DIR: state
+      NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+      CALLMEBOT_PHONE: ${{ secrets.CALLMEBOT_PHONE }}
+      CALLMEBOT_APIKEY: ${{ secrets.CALLMEBOT_APIKEY }}
+    steps:
+      - name: Code holen
+        uses: actions/checkout@v4
+
+      - name: Bisherigen Status holen
+        run: |
+          mkdir -p state
+          if git fetch -q --depth=1 origin status 2>/dev/null; then
+            for f in status.json log.csv; do
+              git show "FETCH_HEAD:$f" > "state/$f" 2>/dev/null || rm -f "state/$f"
+            done
+          else
+            echo "Erster Lauf - noch kein Status vorhanden"
+          fi
+          ls -la state
+
+      - name: Seite prüfen
+        run: python3 monitor.py check
+
+      - name: Tagesbericht senden
+        if: github.event.schedule == '30 5 * * *' || github.event.schedule == '30 6 * * *' || inputs.summary
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+        run: python3 monitor.py summary
+
+      - name: Status speichern
+        run: |
+          cd state
+          git init -q -b status
+          git config user.name  "bokuwiese-bot"
+          git config user.email "bokuwiese-bot@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Status $(date -u +%FT%TZ)"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" status
